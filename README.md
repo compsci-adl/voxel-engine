@@ -7,9 +7,10 @@ https://github.com/user-attachments/assets/47b3f7ce-3157-46a5-8faa-bcd0c895aa4a
 ![overview](assets/overview.png)
 
 ## Controls
-WASD - Move\
-Space - Move upwards\
-Shift - Move downwards\
+WASD - Walk (fly in noclip)\
+Space - Jump (move upwards in noclip)\
+Shift - Move downwards (noclip only)\
+F - Toggle noclip (fly through blocks)\
 B - Display debug menu\
 X - Toggle chunk generation\
 R - Hot reload shaders\

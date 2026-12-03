@@ -2,6 +2,7 @@
 #define CHUNKMANAGER_H
 
 #include "Chunk.h"
+#include "Collision.h"
 
 #include <learnopengl/shader_m.h>
 #include <unordered_map>
@@ -67,6 +68,61 @@ struct ChunkManager {
                          WORLD_SIZE * WORLD_SIZE;
 
         return result;
+    }
+
+    // floor division that rounds towards negative infinity
+    static inline int floorDiv(int a, int b) {
+        return (a >= 0) ? a / b : -((-a + b - 1) / b);
+    }
+
+    // chunk at chunk coordinate (cx, cy, cz), where chunk c holds global
+    // blocks [c * CHUNK_SIZE, c * CHUNK_SIZE + CHUNK_SIZE). nullptr if the
+    // chunk is outside the world or has not been created.
+    Chunk *chunkAtCoord(int cx, int cy, int cz) const {
+        constexpr int half = WORLD_SIZE / 2;
+        int ix = cx + half, iy = cy + half, iz = cz + half;
+        if (ix < 0 || ix >= WORLD_SIZE || iy < 0 || iy >= WORLD_SIZE ||
+            iz < 0 || iz >= WORLD_SIZE) {
+            return nullptr;
+        }
+        return chunks[getChunkIndex(ix, iy, iz)];
+    }
+
+    // whether the block at global block index (gx, gy, gz) blocks movement.
+    // Missing or not-yet-generated chunks count as air.
+    bool isBlockSolid(int gx, int gy, int gz) const {
+        int cx = floorDiv(gx, Chunk::CHUNK_SIZE);
+        int cy = floorDiv(gy, Chunk::CHUNK_SIZE);
+        int cz = floorDiv(gz, Chunk::CHUNK_SIZE);
+        Chunk *chunk = chunkAtCoord(cx, cy, cz);
+        if (chunk == nullptr || !chunk->isSetup()) {
+            return false;
+        }
+        const Block &block = chunk->blocks[chunk->getIndex(
+            gx - cx * Chunk::CHUNK_SIZE, gy - cy * Chunk::CHUNK_SIZE,
+            gz - cz * Chunk::CHUNK_SIZE)];
+        return block.isActive && block.blockType != BlockType::Water;
+    }
+
+    // false if any chunk overlapping the world-space box exists but has not
+    // generated its blocks yet (so collision against it is not reliable)
+    bool isRegionReady(glm::vec3 min, glm::vec3 max) const {
+        int lo[3], hi[3];
+        for (int a = 0; a < 3; a++) {
+            lo[a] = floorDiv(Collision::worldToBlock(min[a]), Chunk::CHUNK_SIZE);
+            hi[a] = floorDiv(Collision::worldToBlock(max[a]), Chunk::CHUNK_SIZE);
+        }
+        for (int cx = lo[0]; cx <= hi[0]; cx++) {
+            for (int cy = lo[1]; cy <= hi[1]; cy++) {
+                for (int cz = lo[2]; cz <= hi[2]; cz++) {
+                    Chunk *chunk = chunkAtCoord(cx, cy, cz);
+                    if (chunk != nullptr && !chunk->isSetup()) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     std::shared_ptr<std::mutex> chunkMutex;

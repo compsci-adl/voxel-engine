@@ -338,6 +338,11 @@ struct Coordinator {
         return mComponentManager->GetComponentType<T>();
     }
 
+    template <typename T> bool HasComponent(Entity entity) {
+        return mEntityManager->GetSignature(entity).test(
+            mComponentManager->GetComponentType<T>());
+    }
+
     // System methods
     template <typename T> std::shared_ptr<T> RegisterSystem() {
         return mSystemManager->RegisterSystem<T>();

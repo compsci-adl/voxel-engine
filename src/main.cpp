@@ -50,6 +50,17 @@ ChunkManager *chunkManager;
 // Global coordinator
 Coordinator gCoordinator;
 
+// Player entity: the camera follows it unless noclip is on (toggle with F)
+Entity player;
+bool noclip = false;
+// world units - a block is Block::BLOCK_RENDER_SIZE (2) units wide
+const glm::vec3 PLAYER_HALF_EXTENTS = glm::vec3(0.6f, 1.8f, 0.6f);
+const glm::vec3 PLAYER_EYE_OFFSET = glm::vec3(0.0f, 1.5f, 0.0f);
+const glm::vec3 PLAYER_SPAWN = glm::vec3(0.0f, 10.0f, 0.0f);
+const float PLAYER_GRAVITY = -50.0f;
+const float WALK_SPEED = 9.0f;
+const float JUMP_SPEED = 16.0f;
+
 
 const int FPS_HISTORY_CAP = 5000;
 const int MEM_HISTORY_CAP = 5000;
@@ -205,8 +216,10 @@ int main() {
     gCoordinator.RegisterComponent<Gravity>();
     gCoordinator.RegisterComponent<RigidBody>();
     gCoordinator.RegisterComponent<Transform>();
+    gCoordinator.RegisterComponent<BoxCollider>();
 
     auto physicsSystem = gCoordinator.RegisterSystem<PhysicsSystem>();
+    physicsSystem->respawnPosition = PLAYER_SPAWN;
 
     Signature signature;
     signature.set(gCoordinator.GetComponentType<Gravity>());
@@ -216,21 +229,22 @@ int main() {
 
     std::vector<Entity> entities(MAX_ENTITIES);
 
-    // create a dummy "player entity"
+    // create the player entity - the camera sits at its eyes
     entities[0] = gCoordinator.CreateEntity();
     gCoordinator.AddComponent(entities[0],
-                              Gravity{glm::vec3(0.0f, -0.05f, 0.0f)});
+                              Gravity{glm::vec3(0.0f, PLAYER_GRAVITY, 0.0f)});
     gCoordinator.AddComponent(
         entities[0],
         RigidBody{glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 0.0f)});
 
-    // place the entity in front of us
     gCoordinator.AddComponent(
-        entities[0], Transform{.position = glm::vec3(0.0f, 10.0f, -5.0f),
+        entities[0], Transform{.position = PLAYER_SPAWN,
                                .rotation = glm::vec3(0.0f, 0.0f, 0.0f),
                                .scale = glm::vec3(1.0f, 1.0f, 1.0f)});
+    gCoordinator.AddComponent(entities[0],
+                              BoxCollider{.halfExtents = PLAYER_HALF_EXTENTS});
 
-    auto player = entities[0];
+    player = entities[0];
 
     // render loop
     // -----------
@@ -242,8 +256,6 @@ int main() {
         deltaTime = currentFrame - lastFrame;
         lastFrame = currentFrame;
 
-        physicsSystem->Update(deltaTime);
-
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
@@ -252,6 +264,19 @@ int main() {
         // -----
         // Process inputs for movement and debugging
         processInput(window, &cursorOn);
+
+        // physics: move entities and resolve terrain collisions
+        physicsSystem->Update(deltaTime);
+
+        // the camera follows the player's eyes unless flying in noclip
+        if (!noclip) {
+            gCoordinator.mCamera.cameraPos =
+                gCoordinator.GetComponent<Transform>(player).position +
+                PLAYER_EYE_OFFSET;
+        }
+        gCoordinator.mCamera.frustum =
+            createFrustumFromCamera(gCoordinator.mCamera);
+
         // Press r to hot reload shaders
         if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS) {
             // Reload terrainShader and set it to use texture1 (terrain textures)
@@ -278,6 +303,8 @@ int main() {
         // get player deets
         RigidBody playerRB = gCoordinator.GetComponent<RigidBody>(player);
         Transform playerTrans = gCoordinator.GetComponent<Transform>(player);
+        BoxCollider playerCollider =
+            gCoordinator.GetComponent<BoxCollider>(player);
 
         // render
         gCoordinator.mChunkManager->render(gCoordinator.mCamera);
@@ -331,6 +358,8 @@ int main() {
         ImGui::End();
 
         ImGui::Begin("Player");
+        ImGui::Text("mode: %s (F to toggle)", noclip ? "noclip" : "walk");
+        ImGui::Text("on ground: %s", playerCollider.onGround ? "yes" : "no");
         ImGui::Text("velocity: (%.2f, %.3f, %.3f)", playerRB.velocity.x,
                     playerRB.velocity.y, playerRB.velocity.z);
         ImGui::Text("position: (%.2f, %.3f, %.3f)", playerTrans.position.x,
@@ -458,29 +487,84 @@ void processInput(GLFWwindow *window, bool *cursorOn) {
     float cameraSpeed = static_cast<float>(
         gCoordinator.mCamera.cameraSpeedMultiplier * deltaTime);
     constexpr glm::vec3 up = glm::vec3(0.0, 1.0, 0.0);
-    if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
-        gCoordinator.mCamera.cameraPos +=
-            cameraSpeed * gCoordinator.mCamera.cameraFront;
-    if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
-        gCoordinator.mCamera.cameraPos -=
-            cameraSpeed * gCoordinator.mCamera.cameraFront;
-    if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
-        gCoordinator.mCamera.cameraPos -=
-            glm::normalize(glm::cross(gCoordinator.mCamera.cameraFront,
-                                      gCoordinator.mCamera.cameraUp)) *
-            cameraSpeed;
-    if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
-        gCoordinator.mCamera.cameraPos +=
-            glm::normalize(glm::cross(gCoordinator.mCamera.cameraFront,
-                                      gCoordinator.mCamera.cameraUp)) *
-            cameraSpeed;
-    if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS)
-        gCoordinator.mCamera.cameraPos += up * cameraSpeed;
-    if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) {
-        gCoordinator.mCamera.cameraPos -= up * cameraSpeed;
+
+    if (!noclip) {
+        // walk mode: WASD drives the player's horizontal velocity along the
+        // camera's facing direction flattened onto the ground plane
+        auto &rigidBody = gCoordinator.GetComponent<RigidBody>(player);
+        auto &collider = gCoordinator.GetComponent<BoxCollider>(player);
+
+        glm::vec3 forward = gCoordinator.mCamera.cameraFront;
+        forward.y = 0.0f;
+        forward = glm::length(forward) > 1e-4f ? glm::normalize(forward)
+                                               : glm::vec3(0.0f, 0.0f, -1.0f);
+        glm::vec3 right = glm::normalize(glm::cross(forward, up));
+
+        glm::vec3 wishDir(0.0f);
+        if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
+            wishDir += forward;
+        if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
+            wishDir -= forward;
+        if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
+            wishDir -= right;
+        if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
+            wishDir += right;
+        if (glm::length(wishDir) > 1e-4f)
+            wishDir = glm::normalize(wishDir) * WALK_SPEED;
+
+        rigidBody.velocity.x = wishDir.x;
+        rigidBody.velocity.z = wishDir.z;
+
+        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS &&
+            collider.onGround) {
+            rigidBody.velocity.y = JUMP_SPEED;
+            collider.onGround = false;
+        }
+    } else {
+        // noclip mode: free-fly camera
+        if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
+            gCoordinator.mCamera.cameraPos +=
+                cameraSpeed * gCoordinator.mCamera.cameraFront;
+        if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
+            gCoordinator.mCamera.cameraPos -=
+                cameraSpeed * gCoordinator.mCamera.cameraFront;
+        if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
+            gCoordinator.mCamera.cameraPos -=
+                glm::normalize(glm::cross(gCoordinator.mCamera.cameraFront,
+                                          gCoordinator.mCamera.cameraUp)) *
+                cameraSpeed;
+        if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
+            gCoordinator.mCamera.cameraPos +=
+                glm::normalize(glm::cross(gCoordinator.mCamera.cameraFront,
+                                          gCoordinator.mCamera.cameraUp)) *
+                cameraSpeed;
+        if (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS)
+            gCoordinator.mCamera.cameraPos += up * cameraSpeed;
+        if (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS) {
+            gCoordinator.mCamera.cameraPos -= up * cameraSpeed;
+        }
     }
 
     // insert into key press map
+    if (glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS) {
+        keyPressMap[GLFW_KEY_F] = true;
+    }
+
+    if (glfwGetKey(window, GLFW_KEY_F) == GLFW_RELEASE &&
+        keyPressMap[GLFW_KEY_F]) {
+        noclip = !noclip;
+        auto &rigidBody = gCoordinator.GetComponent<RigidBody>(player);
+        rigidBody.kinematic = noclip;
+        rigidBody.velocity = glm::vec3(0.0f);
+        if (!noclip) {
+            // drop the player from wherever the camera flew to
+            gCoordinator.GetComponent<Transform>(player).position =
+                gCoordinator.mCamera.cameraPos - PLAYER_EYE_OFFSET;
+            gCoordinator.GetComponent<BoxCollider>(player).onGround = false;
+        }
+        keyPressMap[GLFW_KEY_F] = false;
+    }
+
     if (glfwGetKey(window, GLFW_KEY_B) == GLFW_PRESS) {
         keyPressMap[GLFW_KEY_B] = true;
     }
@@ -507,10 +591,6 @@ void processInput(GLFWwindow *window, bool *cursorOn) {
             !gCoordinator.mChunkManager->genChunk;
         keyPressMap[GLFW_KEY_X] = false;
     }
-
-    // TODO: a better way to do this?
-    gCoordinator.mCamera.frustum =
-        createFrustumFromCamera(gCoordinator.mCamera);
 }
 
 // glfw: whenever the window size changed (by OS or user resize) this callback
