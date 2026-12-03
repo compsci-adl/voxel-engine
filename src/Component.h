@@ -22,6 +22,15 @@ struct RigidBody
 {
 	glm::vec3 velocity;
 	glm::vec3 acceleration;
+	// kinematic bodies are moved directly (e.g. noclip) and skipped by physics
+	bool kinematic = false;
+};
+
+// axis-aligned box centred on Transform::position that collides with terrain
+struct BoxCollider
+{
+	glm::vec3 halfExtents;
+	bool onGround = false;
 };
 
 struct Transform
